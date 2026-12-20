@@ -1,6 +1,8 @@
-# Training a probe to detect missing evidence before generation
+# Can a language model signal missing evidence before it answers?
 
-**I designed and trained C6c**, a linear probe that estimates answer risk before a language model generates its first token. I kept [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) frozen, extracted hidden states at two prompt positions and trained the classifier on **701 labeled examples**. I then froze the probe and tested how its score changed when I removed evidence while keeping the question fixed.
+**I conceived this project, designed the C6c linear probe and trained it on 701 labeled examples.** My hypothesis was that a model's hidden states could reveal when a passage lacks the evidence needed to answer a question, even before the model generates its first token.
+
+I kept [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) frozen and read its hidden states at two positions in the same forward pass. The first captures the end of the question. The second captures the point where the model is ready to answer. After training C6c, I froze its weights, held each question fixed and changed only the evidence in the passage.
 
 On **192 of 200 SQuAD questions**, deleting the answer-bearing sentence raised the risk score more than deleting a similar-length distractor. On a harder two-hop task, C6c ranked 344 of 384 pairs correctly, yet its original cutoff flagged **zero** of the 384 missing-evidence prompts.
 
