@@ -1,8 +1,34 @@
-# Can a language model tell when evidence is missing?
+# Training a probe to detect missing evidence before generation
 
-A frozen linear probe on [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) scores a question before the first answer token. This study asks whether the score changes when only the supporting evidence changes, and whether a fixed cutoff catches the resulting cases.
+**I designed and trained C6c**, a linear probe that estimates answer risk before a language model generates its first token. I kept [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) frozen, extracted hidden states at two prompt positions and trained the classifier on **701 labeled examples**. I then froze the probe and tested how its score changed when I removed evidence while keeping the question fixed.
 
-**The probe ranked 192 of 200 natural passage pairs correctly.** On a harder synthetic task it ranked 344 of 384 pairs correctly, yet flagged **zero** of the 384 missing-evidence prompts at its original cutoff. A useful ranking can still make a poor binary alarm.
+On **192 of 200 SQuAD questions**, deleting the answer-bearing sentence raised the risk score more than deleting a similar-length distractor. On a harder two-hop task, C6c ranked 344 of 384 pairs correctly, yet its original cutoff flagged **zero** of the 384 missing-evidence prompts.
+
+[How I trained C6c](#how-i-trained-c6c) · [Trained weights](c6c.npz) · [Scoring code](score.py) · [Offline evaluation](evaluate.py)
+
+## How I trained C6c
+
+**Labels.** I collected one greedy answer and ten sampled answers for each of 800 English prompts. I used correctness, agreement across samples and abstention to define the training labels.
+
+| Behavior | Training label | Examples |
+|---|---|---:|
+| Consistently correct on an answerable question | Lower risk | 381 |
+| Varied incorrect guesses on an answerable question | Higher risk | 16 |
+| Unsupported assertions on an unanswerable question | Higher risk | 304 |
+
+I excluded the remaining 99 cases from the binary fit, including abstentions, partial answers and consistently wrong answers. Unsupported assertions account for 304 of the 320 higher-risk examples. That imbalance is one reason to test factual errors separately from missing evidence.
+
+**Features.** I compared single-position and multi-position probes using five-fold cross-validation and held-out question categories. For C6c, I concatenated four L2-normalized vectors of 2,048 values each. Two came from the end of the question (hidden-state indices 16 and 18), and two from the end of the prompt (17 and 21).
+
+**Fit.** I standardized the 8,192 features and fit a regularized logistic regression. These are the final fitting lines from the training experiment. `core_idx` selects the 701 labeled rows, and `y_core` contains the corresponding binary targets.
+
+```python
+sc6 = StandardScaler()
+clf6 = LogisticRegression(C=0.03, max_iter=1000)
+clf6.fit(sc6.fit_transform(X_c6c[core_idx]), y_core)
+```
+
+I saved the layer indices, scaling statistics, coefficients and intercept in [the released checkpoint](c6c.npz). I used those same parameters across the 1,096 matched comparisons and the three external QA datasets below, without refitting. The training examples and full training pipeline are outside this release.
 
 ## Replay the results in under a minute
 
@@ -44,7 +70,7 @@ python score.py --task registry --output rerun-registry.csv
 python evaluate.py --pairs rerun-two-hop.csv
 ```
 
-[Task generation](tasks.py) is deterministic. [Scoring](score.py) applies the chat template with thinking disabled and left padding. C6c takes L2-normalized hidden states at the last user token before the first end marker (indices 16 and 18) and the last input token (17 and 21). It concatenates four 2,048-dimensional vectors, standardizes each feature and applies one affine readout. The six numerical arrays in `c6c.npz` contain the two index lists, mean, scale, coefficients and intercept. The original probe was fit on behavioral labels dominated by unsupported assertions. This release keeps the readout fixed. It includes neither a probe training corpus nor a refitting pipeline. Different model or library revisions can shift the score.
+[Task generation](tasks.py) is deterministic. [Scoring](score.py) applies the chat template with thinking disabled and left padding. It locates the final user token before the first end marker and the final input token, then applies the saved C6c readout. Different model or library revisions can shift the score.
 
 ## Does the score predict factual errors?
 
